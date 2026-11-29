@@ -24,4 +24,5 @@ public class ScenarioState {
     public SubmissionDto submission;
     public String pendingContent;
     public List<CourseReportDto> report;
+    public Exception lastException;
 }
