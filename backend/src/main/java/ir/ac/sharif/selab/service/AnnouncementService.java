@@ -12,12 +12,13 @@ import ir.ac.sharif.selab.web.BadRequestException;
 import ir.ac.sharif.selab.web.ForbiddenException;
 import ir.ac.sharif.selab.web.dto.AnnouncementDto;
 import ir.ac.sharif.selab.web.dto.CreateAnnouncementRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 @Service
 public class AnnouncementService {
@@ -26,15 +27,26 @@ public class AnnouncementService {
     private final EnrollmentRepository enrollments;
     private final CourseService courses;
     private final DemoUserResolver demoUsers;
+    private final AudienceStrategy audienceStrategy;
 
+    @Autowired
     public AnnouncementService(AnnouncementRepository announcements,
                                EnrollmentRepository enrollments,
                                CourseService courses,
                                DemoUserResolver demoUsers) {
+        this(announcements, enrollments, courses, demoUsers, new EnrolledStudentsAudienceStrategy());
+    }
+
+    AnnouncementService(AnnouncementRepository announcements,
+                        EnrollmentRepository enrollments,
+                        CourseService courses,
+                        DemoUserResolver demoUsers,
+                        AudienceStrategy audienceStrategy) {
         this.announcements = announcements;
         this.enrollments = enrollments;
         this.courses = courses;
         this.demoUsers = demoUsers;
+        this.audienceStrategy = Objects.requireNonNull(audienceStrategy, "audienceStrategy");
     }
 
     @Transactional(readOnly = true)
@@ -52,13 +64,7 @@ public class AnnouncementService {
             }
         }
         return announcements.findByCourseIdOrderByCreatedAtDesc(courseId).stream()
-                .map(announcement -> new AnnouncementDto(
-                        announcement.getId(),
-                        announcement.getTitle(),
-                        announcement.getBody(),
-                        announcement.getCreatedAt(),
-                        announcement.getAudienceCount(),
-                        announcement.getAudienceSummary()))
+                .map(this::toDto)
                 .toList();
     }
 
@@ -76,39 +82,59 @@ public class AnnouncementService {
         if (request.body() == null || request.body().trim().isEmpty()) {
             throw new BadRequestException("متن اعلان الزامی است");
         }
-        List<Enrollment> courseEnrollments = enrollments.findByCourseId(courseId);
-        List<String> names = new ArrayList<>();
-        for (Enrollment enrollment : courseEnrollments) {
-            if (enrollment.getStudent() != null && enrollment.getStudent().getFullName() != null) {
-                names.add(enrollment.getStudent().getFullName());
-            }
-        }
-        Collections.sort(names);
-        StringBuilder summary = new StringBuilder();
-        if (names.isEmpty()) {
-            summary.append("هیچ دانشجویی ثبت‌نام نکرده است");
-        } else {
-            summary.append("دانشجویان: ");
-            for (int i = 0; i < names.size(); i++) {
-                if (i > 0) {
-                    summary.append("، ");
-                }
-                summary.append(names.get(i));
-            }
-        }
+        AudienceSummary audience = audienceStrategy.resolve(enrollments.findByCourseId(courseId));
         Announcement announcement = new Announcement(
                 course,
                 request.title().trim(),
                 request.body().trim(),
-                summary.toString(),
-                names.size());
-        Announcement saved = announcements.save(announcement);
+                audience.summary(),
+                audience.count());
+        return toDto(announcements.save(announcement));
+    }
+
+    private AnnouncementDto toDto(Announcement announcement) {
         return new AnnouncementDto(
-                saved.getId(),
-                saved.getTitle(),
-                saved.getBody(),
-                saved.getCreatedAt(),
-                saved.getAudienceCount(),
-                saved.getAudienceSummary());
+                announcement.getId(),
+                announcement.getTitle(),
+                announcement.getBody(),
+                announcement.getCreatedAt(),
+                announcement.getAudienceCount(),
+                announcement.getAudienceSummary());
+    }
+
+    /**
+     * Resolved target audience count and formatted summary for an announcement.
+     */
+    record AudienceSummary(int count, String summary) {
+    }
+
+    /**
+     * Strategy for resolving and summarizing an announcement's audience from course enrollments.
+     */
+    interface AudienceStrategy {
+        AudienceSummary resolve(List<Enrollment> courseEnrollments);
+    }
+
+    private static final class EnrolledStudentsAudienceStrategy implements AudienceStrategy {
+
+        private static final String EMPTY_SUMMARY = "هیچ دانشجویی ثبت‌نام نکرده است";
+        private static final String PREFIX = "دانشجویان: ";
+        private static final String DELIMITER = "، ";
+
+        @Override
+        public AudienceSummary resolve(List<Enrollment> courseEnrollments) {
+            List<String> names = courseEnrollments.stream()
+                    .map(Enrollment::getStudent)
+                    .filter(Objects::nonNull)
+                    .map(AppUser::getFullName)
+                    .filter(Objects::nonNull)
+                    .sorted()
+                    .toList();
+            if (names.isEmpty()) {
+                return new AudienceSummary(0, EMPTY_SUMMARY);
+            }
+            String summary = names.stream().collect(Collectors.joining(DELIMITER, PREFIX, ""));
+            return new AudienceSummary(names.size(), summary);
+        }
     }
 }
