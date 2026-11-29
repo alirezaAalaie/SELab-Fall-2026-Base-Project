@@ -11,6 +11,7 @@ Feature: Assignment submission and review
   Scenario: Student submits a link answer
     When the student submits a link answer
     Then the submission is stored for the assignment
+    And the instructor sees the submission in the review list
 
   Scenario Outline: Instructor reviews a submission and the student sees the result
     Given the student has submitted a text answer
@@ -20,5 +21,9 @@ Feature: Assignment submission and review
 
     Examples:
       | grade | feedback             | letter |
+      | 18    | عالی بود             | الف    |
       | 16    | پاسخ قابل قبول است   | ب      |
+      | 14    | خوب ولی قابل بهبود   | ج      |
+      | 12    | متوسط                | د      |
+      | 10    | حداقل نمره قبولی     | ه      |
       | 9     | نیاز به بازنویسی دارد | و      |
