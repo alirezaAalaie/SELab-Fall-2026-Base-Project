@@ -24,6 +24,11 @@ import java.util.List;
 @Service
 public class SubmissionService {
 
+    private static final int MAX_CONTENT_LENGTH = 5000;
+    private static final int MAX_URL_LENGTH = 2000;
+    private static final int MIN_GRADE = 0;
+    private static final int MAX_GRADE = 20;
+
     private final SubmissionRepository submissions;
     private final EnrollmentRepository enrollments;
     private final AssignmentService assignments;
@@ -46,67 +51,18 @@ public class SubmissionService {
     public SubmissionDto submit(Long assignmentId, Long studentId, String content, String url) {
         AppUser student = demoUsers.requireStudent(studentId);
         Assignment assignment = assignments.findAssignment(assignmentId);
-        Course course = assignment.getCourse();
-        if (assignment.getStatus() != AssignmentStatus.PUBLISHED) {
-            throw new BadRequestException("تکلیف منتشر نشده است");
-        }
-        if (course.getStatus() != CourseStatus.PUBLISHED) {
-            throw new BadRequestException("درس منتشر نشده است");
-        }
-        if (!enrollments.existsByCourseIdAndStudentId(course.getId(), student.getId())) {
-            throw new ForbiddenException("ابتدا در این درس ثبت‌نام کنید");
-        }
-        boolean hasContent = content != null && !content.trim().isEmpty();
-        boolean hasUrl = url != null && !url.trim().isEmpty();
-        if (hasContent == hasUrl) {
-            throw new BadRequestException("پاسخ باید متنی یا یک نشانی اینترنتی باشد");
-        }
-        if (hasContent && content.trim().length() > 5000) {
-            throw new BadRequestException("متن پاسخ بیش از حد مجاز است");
-        }
-        if (hasUrl) {
-            String trimmedUrl = url.trim();
-            if (!(trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://"))) {
-                throw new BadRequestException("نشانی اینترنتی باید با http یا https شروع شود");
-            }
-            if (trimmedUrl.length() > 2000) {
-                throw new BadRequestException("نشانی اینترنتی بیش از حد مجاز است");
-            }
-        }
-        if (assignment.getDueAt() != null && Instant.now().isAfter(assignment.getDueAt())) {
-            throw new BadRequestException("مهلت ارسال این تکلیف گذشته است");
-        }
-        Submission submission = submissions.findByAssignmentIdAndStudentId(assignmentId, student.getId())
-                .orElse(null);
-        if (submission != null) {
-            if (submission.getGrade() != null) {
-                throw new ConflictException("پاسخ نمره‌دار قابل ویرایش نیست");
-            }
-            submission.updateAnswer(hasContent ? content.trim() : null, hasUrl ? url.trim() : null);
-            return toDto(submission);
-        }
-        Submission created = new Submission(
-                assignment,
-                student,
-                hasContent ? content.trim() : null,
-                hasUrl ? url.trim() : null);
-        return toDto(submissions.save(created));
+        requirePublished(assignment);
+        requireEnrolled(assignment.getCourse(), student);
+        NormalizedAnswer answer = normalizeAndValidateAnswer(content, url);
+        requireBeforeDeadline(assignment);
+        return saveOrUpdateSubmission(assignment, student, answer);
     }
 
     @Transactional(readOnly = true)
     public List<SubmissionDto> listForAssignment(Long assignmentId, Long userId) {
         AppUser user = demoUsers.require(userId);
         Assignment assignment = assignments.findAssignment(assignmentId);
-        if (user.getRole() == Role.INSTRUCTOR) {
-            demoUsers.requireOwner(assignment.getCourse().getInstructor(), user.getId());
-            return submissions.findByAssignmentIdOrderBySubmittedAtAsc(assignmentId).stream()
-                    .map(this::toDto)
-                    .toList();
-        }
-        if (!enrollments.existsByCourseIdAndStudentId(assignment.getCourse().getId(), user.getId())) {
-            throw new ForbiddenException("ابتدا در این درس ثبت‌نام کنید");
-        }
-        return submissions.findByAssignmentIdAndStudentId(assignmentId, user.getId()).stream()
+        return findVisibleSubmissions(assignment, user).stream()
                 .map(this::toDto)
                 .toList();
     }
@@ -117,9 +73,7 @@ public class SubmissionService {
         Submission submission = submissions.findById(submissionId)
                 .orElseThrow(() -> new NotFoundException("پاسخ یافت نشد"));
         demoUsers.requireOwner(submission.getAssignment().getCourse().getInstructor(), instructor.getId());
-        if (request.grade() == null || request.grade() < 0 || request.grade() > 20) {
-            throw new BadRequestException("نمره باید بین ۰ تا ۲۰ باشد");
-        }
+        validateGrade(request.grade());
         submission.review(request.grade(), request.feedback(), Instant.now());
         return toDto(submission);
     }
@@ -130,6 +84,86 @@ public class SubmissionService {
         return submissions.findByStudentIdOrderBySubmittedAtDesc(student.getId()).stream()
                 .map(this::toDto)
                 .toList();
+    }
+
+    private void requirePublished(Assignment assignment) {
+        if (assignment.getStatus() != AssignmentStatus.PUBLISHED) {
+            throw new BadRequestException("تکلیف منتشر نشده است");
+        }
+        if (assignment.getCourse().getStatus() != CourseStatus.PUBLISHED) {
+            throw new BadRequestException("درس منتشر نشده است");
+        }
+    }
+
+    private void requireEnrolled(Course course, AppUser user) {
+        if (!enrollments.existsByCourseIdAndStudentId(course.getId(), user.getId())) {
+            throw new ForbiddenException("ابتدا در این درس ثبت‌نام کنید");
+        }
+    }
+
+    private void requireBeforeDeadline(Assignment assignment) {
+        if (assignment.getDueAt() != null && Instant.now().isAfter(assignment.getDueAt())) {
+            throw new BadRequestException("مهلت ارسال این تکلیف گذشته است");
+        }
+    }
+
+    private NormalizedAnswer normalizeAndValidateAnswer(String rawContent, String rawUrl) {
+        String content = trimToNull(rawContent);
+        String url = trimToNull(rawUrl);
+        if ((content != null) == (url != null)) {
+            throw new BadRequestException("پاسخ باید متنی یا یک نشانی اینترنتی باشد");
+        }
+        if (content != null && content.length() > MAX_CONTENT_LENGTH) {
+            throw new BadRequestException("متن پاسخ بیش از حد مجاز است");
+        }
+        if (url != null) {
+            if (!(url.startsWith("http://") || url.startsWith("https://"))) {
+                throw new BadRequestException("نشانی اینترنتی باید با http یا https شروع شود");
+            }
+            if (url.length() > MAX_URL_LENGTH) {
+                throw new BadRequestException("نشانی اینترنتی بیش از حد مجاز است");
+            }
+        }
+        return new NormalizedAnswer(content, url);
+    }
+
+    private SubmissionDto saveOrUpdateSubmission(Assignment assignment, AppUser student, NormalizedAnswer answer) {
+        Submission existing = submissions.findByAssignmentIdAndStudentId(assignment.getId(), student.getId())
+                .orElse(null);
+        if (existing != null) {
+            if (existing.getGrade() != null) {
+                throw new ConflictException("پاسخ نمره‌دار قابل ویرایش نیست");
+            }
+            existing.updateAnswer(answer.content(), answer.url());
+            return toDto(existing);
+        }
+        Submission created = new Submission(assignment, student, answer.content(), answer.url());
+        return toDto(submissions.save(created));
+    }
+
+    private List<Submission> findVisibleSubmissions(Assignment assignment, AppUser user) {
+        if (user.getRole() == Role.INSTRUCTOR) {
+            demoUsers.requireOwner(assignment.getCourse().getInstructor(), user.getId());
+            return submissions.findByAssignmentIdOrderBySubmittedAtAsc(assignment.getId());
+        }
+        requireEnrolled(assignment.getCourse(), user);
+        return submissions.findByAssignmentIdAndStudentId(assignment.getId(), user.getId())
+                .map(List::of)
+                .orElseGet(List::of);
+    }
+
+    private void validateGrade(Integer grade) {
+        if (grade == null || grade < MIN_GRADE || grade > MAX_GRADE) {
+            throw new BadRequestException("نمره باید بین ۰ تا ۲۰ باشد");
+        }
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private SubmissionDto toDto(Submission submission) {
@@ -145,5 +179,8 @@ public class SubmissionService {
                 gradeScale.letterFor(submission.getGrade()),
                 submission.getFeedback(),
                 submission.getReviewedAt());
+    }
+
+    private record NormalizedAnswer(String content, String url) {
     }
 }
