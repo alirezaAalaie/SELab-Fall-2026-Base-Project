@@ -1,16 +1,20 @@
 package ir.ac.sharif.selab.tdd;
 
 import ir.ac.sharif.selab.domain.AppUser;
+import ir.ac.sharif.selab.domain.Assignment;
+import ir.ac.sharif.selab.domain.AssignmentStatus;
 import ir.ac.sharif.selab.domain.Course;
 import ir.ac.sharif.selab.domain.CourseStatus;
 import ir.ac.sharif.selab.domain.Enrollment;
 import ir.ac.sharif.selab.domain.Role;
 import ir.ac.sharif.selab.repository.AppUserRepository;
+import ir.ac.sharif.selab.repository.AssignmentRepository;
 import ir.ac.sharif.selab.repository.CourseRepository;
 import ir.ac.sharif.selab.repository.EnrollmentRepository;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @Component
@@ -21,13 +25,16 @@ public class EnrollmentFixtures {
     private final AppUserRepository users;
     private final CourseRepository courses;
     private final EnrollmentRepository enrollments;
+    private final AssignmentRepository assignments;
 
     public EnrollmentFixtures(AppUserRepository users,
                               CourseRepository courses,
-                              EnrollmentRepository enrollments) {
+                              EnrollmentRepository enrollments,
+                              AssignmentRepository assignments) {
         this.users = users;
         this.courses = courses;
         this.enrollments = enrollments;
+        this.assignments = assignments;
     }
 
     public AppUser student() {
@@ -51,5 +58,17 @@ public class EnrollmentFixtures {
 
     public void enroll(Course course, AppUser student) {
         enrollments.save(new Enrollment(course, student, Instant.now()));
+    }
+
+    public Assignment assignment(Course course, AssignmentStatus status) {
+        Assignment assignment = new Assignment(
+                course,
+                "تکلیف تمرین " + SEQUENCE.incrementAndGet(),
+                "توضیحات تکلیف",
+                Instant.now().plus(7, ChronoUnit.DAYS));
+        if (status == AssignmentStatus.PUBLISHED) {
+            assignment.publish();
+        }
+        return assignments.save(assignment);
     }
 }
