@@ -1,0 +1,23 @@
+# Version control and editor metadata
+.git
+.gitignore
+.gitattributes
+.editorconfig
+.idea
+.run
+
+# Environment files and secrets
+.env
+.env.*
+
+# Build outputs
+backend/target
+
+# Non-runtime repository files and archives
+*.mkv
+*.zip
+*.txt
+*.md
+docs
+scripts
+docker-compose.yml
