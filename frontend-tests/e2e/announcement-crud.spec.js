@@ -56,9 +56,11 @@ test.describe('Announcement CRUD persistence (real backend + PostgreSQL)', () =>
 
     // 6. Update announcement and verify persistence across reload.
     await persistedCreatedItem.getByTestId('announcement-edit-btn').click();
-    await persistedCreatedItem.getByTestId('announcement-edit-title').fill(updatedTitle);
-    await persistedCreatedItem.getByTestId('announcement-edit-body').fill(updatedBody);
-    await persistedCreatedItem.getByTestId('announcement-save-btn').click();
+    const editTitleInput = page.getByTestId('announcement-edit-title');
+    await expect(editTitleInput).toHaveValue(createdTitle);
+    await editTitleInput.fill(updatedTitle);
+    await page.getByTestId('announcement-edit-body').fill(updatedBody);
+    await page.getByTestId('announcement-save-btn').click();
 
     const updatedItem = page.getByTestId('announcement-item').filter({ hasText: updatedTitle });
     await expect(updatedItem).toBeVisible();
