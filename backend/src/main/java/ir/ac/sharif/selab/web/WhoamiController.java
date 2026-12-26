@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Instant;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/whoami")
