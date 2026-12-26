@@ -28,7 +28,15 @@ public class WhoamiController {
                 Thread.currentThread().interrupt();
             }
         }
-        return new WhoamiResponse(resolveInstance(), effectiveDelay, Instant.now().toString());
+        return new WhoamiResponse(resolveInstance(), resolveVersion(), effectiveDelay, Instant.now().toString());
+    }
+
+    private String resolveVersion() {
+        String envVersion = System.getenv("APP_VERSION");
+        if (envVersion != null && !envVersion.isBlank()) {
+            return envVersion.trim();
+        }
+        return "dev";
     }
 
     private String resolveInstance() {
@@ -47,6 +55,6 @@ public class WhoamiController {
         return "unknown";
     }
 
-    public record WhoamiResponse(String instance, long delayMs, String timestamp) {
+    public record WhoamiResponse(String instance, String version, long delayMs, String timestamp) {
     }
 }

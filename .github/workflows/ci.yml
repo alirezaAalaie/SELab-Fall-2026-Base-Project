@@ -1,0 +1,837 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - experiment/ci-cd
+  pull_request:
+    branches:
+      - experiment/ci-cd
+  workflow_dispatch:
+    inputs:
+      disable_cache:
+        description: "Disable Docker Buildx layer cache (uncached vs cached benchmark)"
+        required: false
+        type: boolean
+        default: false
+      simulate_deploy_failure:
+        description: "Inject a broken DB URL during deploy to verify automatic rollback"
+        required: false
+        type: boolean
+        default: false
+      bootstrap_prev_tag:
+        description: "Previously published GHCR image tag (v1) to boot before deploying v2"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (Backend & Frontend)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Run Backend Checkstyle
+        run: |
+          chmod +x backend/mvnw
+          cd backend
+          ./mvnw -B checkstyle:check
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend-tests/package-lock.json
+
+      - name: Run Frontend Lint
+        run: |
+          cd frontend-tests
+          npm ci
+          npm run lint
+
+  test-backend:
+    name: Test Backend (Unit + PostgreSQL IT)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: selab
+          POSTGRES_USER: selab_user
+          POSTGRES_PASSWORD: ci_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U selab_user -d selab"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Wait for PostgreSQL readiness
+        run: |
+          for i in $(seq 1 30); do
+            if command -v pg_isready >/dev/null 2>&1; then
+              if pg_isready -h 127.0.0.1 -p 5432 -U selab_user -d selab >/dev/null 2>&1; then
+                echo "PostgreSQL is ready."
+                exit 0
+              fi
+            elif python3 -c 'import socket; s = socket.create_connection(("127.0.0.1", 5432), 2); s.close()' >/dev/null 2>&1; then
+              echo "PostgreSQL TCP port 5432 is accepting connections."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "PostgreSQL did not become ready in time." >&2
+          exit 1
+
+      - name: Run unit & regression tests
+        run: |
+          chmod +x backend/mvnw
+          cd backend
+          ./mvnw -B test
+
+      - name: Run PostgreSQL integration tests
+        env:
+          SPRING_DATASOURCE_URL: jdbc:postgresql://127.0.0.1:5432/selab
+          SPRING_DATASOURCE_USERNAME: selab_user
+          SPRING_DATASOURCE_PASSWORD: ci_test_password
+        run: |
+          cd backend
+          ./mvnw -B verify -Ppostgres-it -DskipUnitTests=true
+
+  test-frontend:
+    name: Test Frontend (Unit + Playwright E2E)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend-tests/package-lock.json
+
+      - name: Install dependencies and run unit tests
+        run: |
+          cd frontend-tests
+          npm ci
+          npm run test:unit
+
+      - name: Install Playwright Chromium
+        run: |
+          cd frontend-tests
+          npx playwright install --with-deps chromium
+
+      - name: Start full stack with Docker Compose
+        run: |
+          cp .env.example .env
+          docker compose up -d --build
+
+      - name: Wait for stack health and /api/users
+        run: |
+          DEADLINE=$(( $(date +%s) + 120 ))
+          until [ "$(date +%s)" -ge "$DEADLINE" ]; do
+            PENDING="$(docker compose ps --format json | python3 -c '
+          import json, sys
+          raw = sys.stdin.read().strip()
+          if not raw:
+              print("no-containers")
+              sys.exit(0)
+          rows = json.loads(raw) if raw.startswith("[") else [json.loads(line) for line in raw.splitlines() if line.strip()]
+          bad = [r.get("Service", r.get("Name", "?")) for r in rows if r.get("Health", "") != "healthy"]
+          if len(rows) < 3:
+              print(f"expected-3-got-{len(rows)}")
+          elif bad:
+              print(",".join(bad))
+          ')"
+            CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8080/api/users || true)"
+            if [ -z "$PENDING" ] && [ "$CODE" = "200" ]; then
+              echo "All services healthy and /api/users returned HTTP 200."
+              docker compose ps
+              exit 0
+            fi
+            echo "Waiting for stack (pending=${PENDING:-none}, /api/users=${CODE})..."
+            sleep 3
+          done
+          echo "Stack failed to become ready within 120s." >&2
+          docker compose ps >&2
+          docker compose logs --no-color --tail=100 >&2
+          exit 1
+
+      - name: Run Playwright E2E tests
+        env:
+          BASE_URL: http://127.0.0.1:8080
+        run: |
+          cd frontend-tests
+          npm run test:e2e
+
+      - name: Dump Compose logs on failure
+        if: failure()
+        run: |
+          docker compose ps || true
+          docker compose logs --no-color --tail=100 || true
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            frontend-tests/playwright-report/
+            frontend-tests/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: docker compose down -v --remove-orphans || true
+
+  build:
+    name: Build Container Images
+    needs: [lint, test-backend, test-frontend]
+    runs-on: ubuntu-latest
+    outputs:
+      image_prefix: ${{ steps.meta.outputs.image_prefix }}
+      backend_image: ${{ steps.meta.outputs.backend_image }}
+      nginx_image: ${{ steps.meta.outputs.nginx_image }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute image names and metadata
+        id: meta
+        run: |
+          IMAGE_PREFIX="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "image_prefix=${IMAGE_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "backend_image=${IMAGE_PREFIX}/backend" >> "$GITHUB_OUTPUT"
+          echo "nginx_image=${IMAGE_PREFIX}/nginx" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          mkdir -p /tmp/images
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Record backend build start time
+        id: backend_start
+        run: echo "ts=$(date +%s%3N)" >> "$GITHUB_OUTPUT"
+
+      - name: Build backend image (with GHA layer cache)
+        if: inputs.disable_cache != true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: false
+          tags: ${{ steps.meta.outputs.backend_image }}:${{ github.sha }}
+          build-args: |
+            APP_VERSION=${{ github.sha }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+          outputs: type=docker,dest=/tmp/images/backend.tar
+
+      - name: Build backend image (no cache)
+        if: inputs.disable_cache == true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: false
+          no-cache: true
+          tags: ${{ steps.meta.outputs.backend_image }}:${{ github.sha }}
+          build-args: |
+            APP_VERSION=${{ github.sha }}
+          outputs: type=docker,dest=/tmp/images/backend.tar
+
+      - name: Record backend build end time
+        id: backend_end
+        run: |
+          END_TS="$(date +%s%3N)"
+          START_TS="${{ steps.backend_start.outputs.ts }}"
+          DUR_MS=$(( END_TS - START_TS ))
+          DUR_S="$(python3 -c "print(f'{${DUR_MS}/1000:.2f}')")"
+          echo "ts=${END_TS}" >> "$GITHUB_OUTPUT"
+          echo "duration_s=${DUR_S}" >> "$GITHUB_OUTPUT"
+          echo "Backend build duration: ${DUR_S}s"
+
+      - name: Record nginx build start time
+        id: nginx_start
+        run: echo "ts=$(date +%s%3N)" >> "$GITHUB_OUTPUT"
+
+      - name: Build nginx image (with GHA layer cache)
+        if: inputs.disable_cache != true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: nginx/Dockerfile
+          push: false
+          tags: ${{ steps.meta.outputs.nginx_image }}:${{ github.sha }}
+          cache-from: type=gha,scope=nginx
+          cache-to: type=gha,mode=max,scope=nginx
+          outputs: type=docker,dest=/tmp/images/nginx.tar
+
+      - name: Build nginx image (no cache)
+        if: inputs.disable_cache == true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: nginx/Dockerfile
+          push: false
+          no-cache: true
+          tags: ${{ steps.meta.outputs.nginx_image }}:${{ github.sha }}
+          outputs: type=docker,dest=/tmp/images/nginx.tar
+
+      - name: Record nginx build end time and summarize
+        env:
+          DISABLE_CACHE: ${{ inputs.disable_cache }}
+          BACKEND_START_MS: ${{ steps.backend_start.outputs.ts }}
+          BACKEND_DUR_S: ${{ steps.backend_end.outputs.duration_s }}
+          NGINX_START_MS: ${{ steps.nginx_start.outputs.ts }}
+        run: |
+          NGINX_END_MS="$(date +%s%3N)"
+          NGINX_DUR_S="$(python3 -c "print(f'{(${NGINX_END_MS}-${NGINX_START_MS})/1000:.2f}')")"
+          TOTAL_DUR_S="$(python3 -c "print(f'{(${NGINX_END_MS}-${BACKEND_START_MS})/1000:.2f}')")"
+          BACKEND_SIZE="$(du -h /tmp/images/backend.tar | awk '{print $1}')"
+          NGINX_SIZE="$(du -h /tmp/images/nginx.tar | awk '{print $1}')"
+          CACHE_MODE="enabled (type=gha, mode=max)"
+          if [ "${DISABLE_CACHE}" = "true" ]; then
+            CACHE_MODE="disabled (no-cache=true)"
+          fi
+          echo "Nginx build duration: ${NGINX_DUR_S}s"
+          echo "Total build duration: ${TOTAL_DUR_S}s"
+          {
+            echo "### Docker Build Timing Summary"
+            echo ""
+            echo "- **Cache mode:** ${CACHE_MODE}"
+            echo "- **Commit SHA:** \`${GITHUB_SHA}\`"
+            echo ""
+            echo "| Image | Build Duration (s) | Tarball Size |"
+            echo "|---|---:|---:|"
+            echo "| \`${{ steps.meta.outputs.backend_image }}\` | ${BACKEND_DUR_S} | ${BACKEND_SIZE} |"
+            echo "| \`${{ steps.meta.outputs.nginx_image }}\` | ${NGINX_DUR_S} | ${NGINX_SIZE} |"
+            echo "| **Total** | **${TOTAL_DUR_S}** | - |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload built image tarballs
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/experiment/ci-cd'
+        uses: actions/upload-artifact@v4
+        with:
+          name: built-images
+          path: |
+            /tmp/images/backend.tar
+            /tmp/images/nginx.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  push:
+    name: Push Images to GHCR
+    needs: [build]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/experiment/ci-cd'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download built image tarballs
+        uses: actions/download-artifact@v4
+        with:
+          name: built-images
+          path: /tmp/images
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Load, tag, and push images without rebuilding
+        env:
+          BACKEND_IMAGE: ${{ needs.build.outputs.backend_image }}
+          NGINX_IMAGE: ${{ needs.build.outputs.nginx_image }}
+          SHA_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker load -i /tmp/images/backend.tar
+          docker load -i /tmp/images/nginx.tar
+
+          docker tag "${BACKEND_IMAGE}:${SHA_TAG}" "${BACKEND_IMAGE}:latest"
+          docker tag "${NGINX_IMAGE}:${SHA_TAG}" "${NGINX_IMAGE}:latest"
+
+          docker push "${BACKEND_IMAGE}:${SHA_TAG}"
+          docker push "${BACKEND_IMAGE}:latest"
+          docker push "${NGINX_IMAGE}:${SHA_TAG}"
+          docker push "${NGINX_IMAGE}:latest"
+
+          BACKEND_DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${BACKEND_IMAGE}:${SHA_TAG}" 2>/dev/null || echo 'unavailable')"
+          NGINX_DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${NGINX_IMAGE}:${SHA_TAG}" 2>/dev/null || echo 'unavailable')"
+
+          echo "Backend digest: ${BACKEND_DIGEST}"
+          echo "Nginx digest:   ${NGINX_DIGEST}"
+          {
+            echo "### Published GHCR Images (no rebuild)"
+            echo ""
+            echo "| Image | Tags | Digest |"
+            echo "|---|---|---|"
+            echo "| \`${BACKEND_IMAGE}\` | \`${SHA_TAG}\`, \`latest\` | \`${BACKEND_DIGEST}\` |"
+            echo "| \`${NGINX_IMAGE}\` | \`${SHA_TAG}\`, \`latest\` | \`${NGINX_DIGEST}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy, Verify & Rollback
+    needs: [build, push]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/experiment/ci-cd'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    concurrency:
+      group: prod-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Checkout deploy assets
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy from GHCR, measure downtime, verify, and rollback on failure
+        env:
+          BACKEND_IMAGE: ${{ needs.build.outputs.backend_image }}
+          NGINX_IMAGE: ${{ needs.build.outputs.nginx_image }}
+          NEW_TAG: ${{ github.sha }}
+          SHORT_SHA: ${{ needs.build.outputs.short_sha }}
+          INPUT_PREV_TAG: ${{ inputs.bootstrap_prev_tag }}
+          VAR_LAST_HEALTHY_TAG: ${{ vars.LAST_HEALTHY_TAG }}
+          SIMULATE_FAILURE: ${{ inputs.simulate_deploy_failure }}
+        run: |
+          set -euo pipefail
+
+          DEPLOY_DIR="${RUNNER_TEMP}/prod-deploy"
+          ARTIFACTS_DIR="${RUNNER_TEMP}/deploy-artifacts"
+          PROBE_SCRIPT="${RUNNER_TEMP}/measure_downtime.py"
+          STOP_FILE="${ARTIFACTS_DIR}/stop_probe"
+          CSV_PATH="${ARTIFACTS_DIR}/downtime.csv"
+          SUMMARY_PATH="${ARTIFACTS_DIR}/downtime-summary.json"
+          SENTINEL_FILE="${ARTIFACTS_DIR}/sentinel.json"
+
+          rm -rf "$DEPLOY_DIR" "$ARTIFACTS_DIR"
+          mkdir -p "$DEPLOY_DIR" "$ARTIFACTS_DIR"
+
+          # Clean deploy directory: only docker-compose.prod.yml and generated .env (no source code)
+          cp docker-compose.prod.yml "$DEPLOY_DIR/docker-compose.prod.yml"
+          cp scripts/measure_downtime.py "$PROBE_SCRIPT"
+
+          POSTGRES_PASSWORD="$(openssl rand -hex 16)"
+          cat > "$DEPLOY_DIR/.env" <<EOF
+          POSTGRES_DB=selab
+          POSTGRES_USER=selab_user
+          POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+          SPRING_JPA_HIBERNATE_DDL_AUTO=update
+          NGINX_PORT=8080
+          BACKEND_IMAGE=${BACKEND_IMAGE}
+          NGINX_IMAGE=${NGINX_IMAGE}
+          IMAGE_TAG=${NEW_TAG}
+          APP_VERSION=${NEW_TAG}
+          EOF
+
+          # Resolve previous healthy tag (prefer explicit input, then repo variable if different from NEW_TAG)
+          PREV_TAG=""
+          if [ -n "${INPUT_PREV_TAG}" ]; then
+            PREV_TAG="${INPUT_PREV_TAG}"
+          elif [ -n "${VAR_LAST_HEALTHY_TAG}" ] && [ "${VAR_LAST_HEALTHY_TAG}" != "${NEW_TAG}" ]; then
+            PREV_TAG="${VAR_LAST_HEALTHY_TAG}"
+          fi
+          echo "NEW_TAG=${NEW_TAG}"
+          echo "PREV_TAG=${PREV_TAG:-<none>}"
+          echo "SIMULATE_FAILURE=${SIMULATE_FAILURE}"
+
+          COMPOSE_FILE="$DEPLOY_DIR/docker-compose.prod.yml"
+          PROBE_PID=""
+
+          compose() {
+            docker compose -f "$COMPOSE_FILE" --env-file "$DEPLOY_DIR/.env" "$@"
+          }
+
+          stop_probe() {
+            touch "$STOP_FILE"
+            if [ -n "$PROBE_PID" ] && kill -0 "$PROBE_PID" 2>/dev/null; then
+              for _ in $(seq 1 20); do
+                if ! kill -0 "$PROBE_PID" 2>/dev/null; then
+                  break
+                fi
+                sleep 0.25
+              done
+              if kill -0 "$PROBE_PID" 2>/dev/null; then
+                kill -TERM "$PROBE_PID" 2>/dev/null || true
+              fi
+              wait "$PROBE_PID" 2>/dev/null || true
+            fi
+            PROBE_PID=""
+          }
+
+          check_all_backends_healthy() {
+            local timeout_s="${1:-90}"
+            local expected_replicas=3
+            local deadline=$(( $(date +%s) + timeout_s ))
+
+            while [ "$(date +%s)" -lt "$deadline" ]; do
+              local ids
+              ids="$(compose ps -a -q backend || true)"
+              local total
+              total="$(echo "$ids" | awk 'NF{c++} END{print c+0}')"
+
+              if [ "$total" -eq "$expected_replicas" ]; then
+                local status_out
+                status_out="$(docker inspect -f '{{.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' $ids)"
+                local healthy_count=0
+                local exited_count=0
+                while IFS='|' read -r name state exit_code health; do
+                  [ -z "$name" ] && continue
+                  echo "  backend replica ${name}: state=${state} exit=${exit_code} health=${health}"
+                  if [ "$state" = "exited" ] || [ "$state" = "dead" ]; then
+                    exited_count=$(( exited_count + 1 ))
+                  elif [ "$state" = "running" ] && [ "$health" = "healthy" ]; then
+                    healthy_count=$(( healthy_count + 1 ))
+                  fi
+                done <<< "$status_out"
+
+                if [ "$exited_count" -gt 0 ]; then
+                  echo "ERROR: ${exited_count} backend replica(s) exited unexpectedly." >&2
+                  compose logs --no-color --tail=60 backend >&2 || true
+                  return 1
+                fi
+                if [ "$healthy_count" -eq "$expected_replicas" ]; then
+                  echo "All ${expected_replicas} backend replicas are healthy."
+                  return 0
+                fi
+              else
+                echo "  waiting for ${expected_replicas} backend replicas (found ${total})..."
+              fi
+              sleep 3
+            done
+
+            echo "ERROR: Timed out after ${timeout_s}s waiting for all ${expected_replicas} backend replicas to be healthy." >&2
+            compose ps -a >&2 || true
+            compose logs --no-color --tail=60 backend >&2 || true
+            return 1
+          }
+
+          verify_whoami() {
+            local expected_tag="$1"
+            local samples="${2:-6}"
+            local instances=""
+            for i in $(seq 1 "$samples"); do
+              local body
+              local code
+              local resp
+              resp="$(curl -sS --max-time 5 -w '\n%{http_code}' http://127.0.0.1:8080/api/whoami || true)"
+              code="$(echo "$resp" | tail -n1)"
+              body="$(echo "$resp" | sed '$d')"
+              if [ "$code" != "200" ]; then
+                echo "ERROR: /api/whoami sample ${i} returned HTTP ${code}: ${body}" >&2
+                return 1
+              fi
+              local parsed
+              parsed="$(WHOAMI_BODY="$body" EXPECTED_TAG="$expected_tag" python3 -c '
+          import json, os, sys
+          data = json.loads(os.environ["WHOAMI_BODY"])
+          version = str(data.get("version", ""))
+          instance = str(data.get("instance", ""))
+          expected = os.environ["EXPECTED_TAG"]
+          if version != expected:
+              print(f"MISMATCH: expected={expected!r} got={version!r} instance={instance!r}", file=sys.stderr)
+              sys.exit(1)
+          print(f"{instance}|{version}")
+          ')" || return 1
+              echo "  whoami sample ${i}/${samples}: ${parsed}"
+              instances="${instances} ${parsed%%|*}"
+              sleep 0.3
+            done
+            echo "Verified /api/whoami version=${expected_tag} across instances:$(echo "$instances" | tr ' ' '\n' | sort -u | tr '\n' ' ')"
+            return 0
+          }
+
+          create_sentinel_course() {
+            local tag_label="$1"
+            local short_label="${tag_label:0:7}"
+            local users_json
+            users_json="$(curl -sfS --max-time 5 http://127.0.0.1:8080/api/users)"
+            local instructor_id
+            instructor_id="$(USERS_JSON="$users_json" python3 -c '
+          import json, os, sys
+          users = json.loads(os.environ["USERS_JSON"])
+          for u in users:
+              if u.get("role") == "INSTRUCTOR":
+                  print(u["id"])
+                  sys.exit(0)
+          print("No INSTRUCTOR user found", file=sys.stderr)
+          sys.exit(1)
+          ')"
+            local code="CI-${short_label}"
+            local title="Deploy Sentinel ${short_label}"
+            local created
+            created="$(curl -sfS --max-time 5 -X POST http://127.0.0.1:8080/api/courses \
+              -H "Content-Type: application/json" \
+              -H "X-Demo-User-Id: ${instructor_id}" \
+              -d "{\"code\":\"${code}\",\"title\":\"${title}\"}")"
+            CREATED_JSON="$created" INSTRUCTOR_ID="$instructor_id" EXPECTED_CODE="$code" EXPECTED_TITLE="$title" SENTINEL_FILE="$SENTINEL_FILE" python3 -c '
+          import json, os
+          c = json.loads(os.environ["CREATED_JSON"])
+          assert c["code"] == os.environ["EXPECTED_CODE"], c
+          assert c["title"] == os.environ["EXPECTED_TITLE"], c
+          data = {
+              "id": c["id"],
+              "code": c["code"],
+              "title": c["title"],
+              "instructor_id": os.environ["INSTRUCTOR_ID"],
+          }
+          with open(os.environ["SENTINEL_FILE"], "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          print("Created sentinel course:", json.dumps(data))
+          '
+          }
+
+          verify_sentinel_course() {
+            if [ ! -f "$SENTINEL_FILE" ]; then
+              echo "ERROR: sentinel file missing" >&2
+              return 1
+            fi
+            local sentinel_id instructor_id
+            sentinel_id="$(python3 -c "import json; print(json.load(open('$SENTINEL_FILE'))['id'])")"
+            instructor_id="$(python3 -c "import json; print(json.load(open('$SENTINEL_FILE'))['instructor_id'])")"
+            local fetched
+            fetched="$(curl -sfS --max-time 5 -H "X-Demo-User-Id: ${instructor_id}" "http://127.0.0.1:8080/api/courses/${sentinel_id}")" || {
+              echo "ERROR: failed to read sentinel course ${sentinel_id}" >&2
+              return 1
+            }
+            FETCHED_JSON="$fetched" SENTINEL_FILE="$SENTINEL_FILE" python3 -c '
+          import json, os, sys
+          expected = json.load(open(os.environ["SENTINEL_FILE"]))
+          actual = json.loads(os.environ["FETCHED_JSON"])
+          for k in ("id", "code", "title"):
+              if actual.get(k) != expected.get(k):
+                  print("SENTINEL MISMATCH on {}: expected={!r} actual={!r}".format(k, expected.get(k), actual.get(k)), file=sys.stderr)
+                  sys.exit(1)
+          print("Verified sentinel course persisted: id={} code={} title={}".format(actual.get("id"), actual.get("code"), actual.get("title")))
+          '
+          }
+
+          wait_for_nginx_http() {
+            local timeout_s="${1:-60}"
+            local deadline=$(( $(date +%s) + timeout_s ))
+            while [ "$(date +%s)" -lt "$deadline" ]; do
+              local code
+              code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8080/api/users || true)"
+              if [ "$code" = "200" ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            echo "ERROR: Nginx did not return HTTP 200 for /api/users within ${timeout_s}s." >&2
+            return 1
+          }
+
+          # Pull new images explicitly by commit SHA (NOT :latest)
+          echo "=== Pulling target SHA images ==="
+          docker pull "${BACKEND_IMAGE}:${NEW_TAG}"
+          docker pull "${NGINX_IMAGE}:${NEW_TAG}"
+
+          # If a previous healthy tag is known/bootstrapped, start v1 first and seed sentinel data
+          if [ -n "$PREV_TAG" ]; then
+            echo "=== Bootstrapping previous healthy version (${PREV_TAG}) ==="
+            docker pull "${BACKEND_IMAGE}:${PREV_TAG}"
+            docker pull "${NGINX_IMAGE}:${PREV_TAG}"
+            IMAGE_TAG="${PREV_TAG}" APP_VERSION="${PREV_TAG}" compose up -d --scale backend=3
+            check_all_backends_healthy 150
+            wait_for_nginx_http 60
+            verify_whoami "${PREV_TAG}" 6
+            create_sentinel_course "${PREV_TAG}"
+
+            echo "=== Starting downtime probe (4 req/s -> ${CSV_PATH}) ==="
+            python3 "$PROBE_SCRIPT" \
+              --url http://127.0.0.1:8080/api/whoami \
+              --rate 4 \
+              --timeout 2.0 \
+              --stop-file "$STOP_FILE" \
+              --duration 300 \
+              --output "$CSV_PATH" \
+              --summary "$SUMMARY_PATH" &
+            PROBE_PID=$!
+            sleep 2
+
+            echo "=== Stopping previous backend replicas (keeping db and pgdata intact) ==="
+            compose stop backend
+            compose rm -f backend
+          fi
+
+          # Deploy NEW version
+          echo "=== Deploying new version (${NEW_TAG}) ==="
+          DEPLOY_OK=0
+          if [ "${SIMULATE_FAILURE}" = "true" ]; then
+            echo "WARNING: simulate_deploy_failure=true -> injecting invalid SPRING_DATASOURCE_URL for backend only."
+            export SPRING_DATASOURCE_URL="jdbc:postgresql://nonexistent-db-host:5432/selab"
+          else
+            unset SPRING_DATASOURCE_URL || true
+          fi
+
+          if [ -n "$PREV_TAG" ]; then
+            if IMAGE_TAG="${NEW_TAG}" APP_VERSION="${NEW_TAG}" compose up -d --no-deps --scale backend=3 backend \
+              && check_all_backends_healthy 150 \
+              && verify_whoami "${NEW_TAG}" 6 \
+              && verify_sentinel_course; then
+              DEPLOY_OK=1
+            fi
+          else
+            if [ "${SIMULATE_FAILURE}" = "true" ]; then
+              # Start db first so db remains healthy even when backend is intentionally misconfigured
+              compose up -d --wait db
+              if IMAGE_TAG="${NEW_TAG}" APP_VERSION="${NEW_TAG}" compose up -d --no-deps --scale backend=3 backend \
+                && check_all_backends_healthy 150 \
+                && verify_whoami "${NEW_TAG}" 6; then
+                DEPLOY_OK=1
+              fi
+            else
+              if IMAGE_TAG="${NEW_TAG}" APP_VERSION="${NEW_TAG}" compose up -d --scale backend=3 \
+                && check_all_backends_healthy 150 \
+                && wait_for_nginx_http 60 \
+                && verify_whoami "${NEW_TAG}" 6 \
+                && create_sentinel_course "${NEW_TAG}" \
+                && verify_sentinel_course; then
+                DEPLOY_OK=1
+              fi
+            fi
+          fi
+
+          unset SPRING_DATASOURCE_URL || true
+
+          if [ "$DEPLOY_OK" -eq 1 ]; then
+            if [ -n "$PREV_TAG" ]; then
+              stop_probe
+              echo "=== Updating nginx to ${NEW_TAG} after healthy backend cutover ==="
+              IMAGE_TAG="${NEW_TAG}" APP_VERSION="${NEW_TAG}" compose up -d --no-deps nginx
+              wait_for_nginx_http 60
+              verify_whoami "${NEW_TAG}" 6
+            fi
+            echo "DEPLOY_STATUS=SUCCEEDED"
+            echo "LAST_HEALTHY_TAG=${NEW_TAG}"
+            {
+              echo "### Deployment Result"
+              echo ""
+              echo "- **Status:** SUCCEEDED"
+              echo "- **Deployed Tag:** \`${NEW_TAG}\`"
+              echo "- **Previous Tag:** \`${PREV_TAG:-none}\`"
+              echo "- **Last Healthy Tag:** \`${NEW_TAG}\`"
+              echo "- **Backend Replicas:** 3 (all healthy)"
+              echo "- **Rollback:** not triggered"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "=== DEPLOYMENT FAILED — STARTING ROLLBACK LOGIC ==="
+          ROLLBACK_STATUS="NOT_AVAILABLE"
+          if [ -n "$PREV_TAG" ]; then
+            echo "=== Rolling back backend replicas to ${PREV_TAG} (keeping db and pgdata intact) ==="
+            compose stop backend || true
+            compose rm -f backend || true
+
+            if IMAGE_TAG="${PREV_TAG}" APP_VERSION="${PREV_TAG}" compose up -d --no-deps --scale backend=3 backend \
+              && check_all_backends_healthy 150 \
+              && verify_whoami "${PREV_TAG}" 6 \
+              && verify_sentinel_course; then
+              ROLLBACK_STATUS="SUCCEEDED"
+            else
+              ROLLBACK_STATUS="FAILED"
+            fi
+          else
+            echo "No previous healthy version available for automatic rollback." >&2
+          fi
+
+          stop_probe
+          echo "DEPLOY_STATUS=FAILED"
+          echo "ROLLBACK_STATUS=${ROLLBACK_STATUS}"
+          {
+            echo "### Deployment Result"
+            echo ""
+            echo "- **Status:** FAILED (job intentionally exits non-zero)"
+            echo "- **Attempted Tag:** \`${NEW_TAG}\`"
+            echo "- **Previous Tag:** \`${PREV_TAG:-none}\`"
+            echo "- **Simulate Failure:** \`${SIMULATE_FAILURE}\`"
+            echo "- **ROLLBACK_STATUS:** \`${ROLLBACK_STATUS}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Append downtime summary to job summary
+        if: always()
+        run: |
+          SUMMARY_PATH="${RUNNER_TEMP}/deploy-artifacts/downtime-summary.json"
+          if [ -f "$SUMMARY_PATH" ]; then
+            python3 - "$SUMMARY_PATH" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          s = json.load(open(sys.argv[1], encoding="utf-8"))
+          print("\n### Downtime Measurement\n")
+          print("| Metric | Value |")
+          print("|---|---|")
+          print(f"| Request rate | {s['rate_rps']} req/s (interval {s['sampling_interval_s']}s) |")
+          print(f"| Per-request timeout | {s['timeout_s']}s |")
+          print(f"| Total requests | {s['total_requests']} |")
+          print(f"| Failures | {s['failure_count']} ({s['failure_percent']}%) |")
+          print(f"| Window duration | {s['window_duration_s']}s |")
+          print(f"| First failure | `{s['first_failure_iso'] or 'none'}` |")
+          print(f"| First recovery | `{s['first_recovery_iso'] or 'none'}` |")
+          print(f"| Estimated downtime | **{s['estimated_downtime_s']}s** |")
+          print(f"| Distinct versions | `{s['distinct_versions']}` |")
+          print(f"\n> {s['note']}")
+          PY
+          fi
+
+      - name: Upload downtime measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: downtime-metrics
+          path: |
+            ${{ runner.temp }}/deploy-artifacts/downtime.csv
+            ${{ runner.temp }}/deploy-artifacts/downtime-summary.json
+            ${{ runner.temp }}/deploy-artifacts/sentinel.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Tear down ephemeral deploy stack
+        if: always()
+        run: |
+          DEPLOY_DIR="${RUNNER_TEMP}/prod-deploy"
+          if [ -f "$DEPLOY_DIR/docker-compose.prod.yml" ]; then
+            docker compose -f "$DEPLOY_DIR/docker-compose.prod.yml" --env-file "$DEPLOY_DIR/.env" down -v --remove-orphans || true
+          fi

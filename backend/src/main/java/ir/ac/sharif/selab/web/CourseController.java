@@ -8,12 +8,16 @@ import ir.ac.sharif.selab.web.dto.CourseDto;
 import ir.ac.sharif.selab.web.dto.CreateAnnouncementRequest;
 import ir.ac.sharif.selab.web.dto.CreateCourseRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -77,5 +81,23 @@ public class CourseController {
             @Valid @RequestBody CreateAnnouncementRequest request,
             @RequestHeader(name = "X-Demo-User-Id", required = false) Long userId) {
         return announcements.publish(courseId, userId, request);
+    }
+
+    @PatchMapping("/courses/{courseId}/announcements/{announcementId}")
+    public AnnouncementDto updateAnnouncement(
+            @PathVariable Long courseId,
+            @PathVariable Long announcementId,
+            @Valid @RequestBody CreateAnnouncementRequest request,
+            @RequestHeader(name = "X-Demo-User-Id", required = false) Long userId) {
+        return announcements.update(courseId, announcementId, userId, request);
+    }
+
+    @DeleteMapping("/courses/{courseId}/announcements/{announcementId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteAnnouncement(
+            @PathVariable Long courseId,
+            @PathVariable Long announcementId,
+            @RequestHeader(name = "X-Demo-User-Id", required = false) Long userId) {
+        announcements.delete(courseId, announcementId, userId);
     }
 }

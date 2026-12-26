@@ -25,6 +25,9 @@ USER app
 
 EXPOSE 8080
 
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
+
 # Align JVM heap with the 512 MB container limit, leaving headroom for metaspace and threads
 ENV JAVA_TOOL_OPTIONS="-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError"
 

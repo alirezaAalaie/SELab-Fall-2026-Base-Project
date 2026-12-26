@@ -67,6 +67,10 @@ export const api = {
   announcements: (courseId) => request(`/courses/${courseId}/announcements`),
   createAnnouncement: (courseId, payload) =>
     request(`/courses/${courseId}/announcements`, { method: 'POST', body: payload }),
+  updateAnnouncement: (courseId, announcementId, payload) =>
+    request(`/courses/${courseId}/announcements/${announcementId}`, { method: 'PATCH', body: payload }),
+  deleteAnnouncement: (courseId, announcementId) =>
+    request(`/courses/${courseId}/announcements/${announcementId}`, { method: 'DELETE' }),
   assignments: (courseId) => request(`/courses/${courseId}/assignments`),
   createAssignment: (courseId, payload) =>
     request(`/courses/${courseId}/assignments`, { method: 'POST', body: payload }),

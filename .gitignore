@@ -30,3 +30,12 @@ Thumbs.db
 
 # Environment overrides
 .env
+
+# Frontend tests & Playwright outputs
+frontend-tests/node_modules/
+frontend-tests/playwright-report/
+frontend-tests/test-results/
+
+# Python cache
+__pycache__/
+*.pyc

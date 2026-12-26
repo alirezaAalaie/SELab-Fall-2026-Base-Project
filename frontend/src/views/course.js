@@ -25,27 +25,140 @@ function enrollPanel(course, refresh) {
     button, feedback);
 }
 
-function announcementPanel(announcements) {
+function announcementPanel(courseId, announcements, instructor, refresh) {
   const items = announcements.length === 0
     ? [messageBox('اعلانی ثبت نشده است.', 'muted')]
-    : announcements.map((announcement) => el('article', { className: 'announcement' },
-      el('div', { className: 'card-head' },
-        el('h3', { text: announcement.title }),
-        el('span', { className: 'muted', text: formatDateTime(announcement.createdAt) })),
-      el('p', { text: announcement.body }),
-      el('p', { className: 'muted', text: announcement.audienceSummary })));
+    : announcements.map((announcement) => {
+      const card = el('article', { className: 'announcement', 'data-testid': 'announcement-item' });
+      const feedback = el('div');
+
+      const renderDisplay = () => {
+        const children = [
+          el('div', { className: 'card-head' },
+            el('h3', { text: announcement.title }),
+            el('span', { className: 'muted', text: formatDateTime(announcement.createdAt) })),
+          el('p', { text: announcement.body }),
+          el('p', { className: 'muted', text: announcement.audienceSummary }),
+        ];
+
+        if (instructor) {
+          const editButton = el('button', {
+            className: 'button secondary',
+            type: 'button',
+            text: 'ویرایش',
+            'data-testid': 'announcement-edit-btn',
+          });
+          const deleteButton = el('button', {
+            className: 'button secondary',
+            type: 'button',
+            text: 'حذف',
+            'data-testid': 'announcement-delete-btn',
+          });
+          editButton.addEventListener('click', renderEdit);
+          deleteButton.addEventListener('click', async () => {
+            deleteButton.disabled = true;
+            feedback.replaceChildren();
+            try {
+              await api.deleteAnnouncement(courseId, announcement.id);
+              refresh();
+            } catch (error) {
+              deleteButton.disabled = false;
+              feedback.replaceChildren(messageBox(error.message, 'error'));
+            }
+          });
+          children.push(el('div', { className: 'row-actions' }, editButton, deleteButton));
+        }
+
+        children.push(feedback);
+        card.replaceChildren(...children);
+      };
+
+      const renderEdit = () => {
+        const titleInput = el('input', {
+          type: 'text',
+          required: true,
+          maxlength: 200,
+          value: announcement.title,
+          'data-testid': 'announcement-edit-title',
+        });
+        const bodyInput = el('textarea', {
+          required: true,
+          rows: 4,
+          maxlength: 4000,
+          'data-testid': 'announcement-edit-body',
+        });
+        bodyInput.value = announcement.body;
+        const saveButton = el('button', {
+          className: 'button',
+          type: 'submit',
+          text: 'ذخیره تغییرات',
+          'data-testid': 'announcement-save-btn',
+        });
+        const cancelButton = el('button', {
+          className: 'button secondary',
+          type: 'button',
+          text: 'انصراف',
+        });
+        cancelButton.addEventListener('click', () => {
+          feedback.replaceChildren();
+          renderDisplay();
+        });
+        const editForm = el('form', { className: 'form' },
+          formRow('عنوان', titleInput),
+          formRow('متن', bodyInput),
+          el('div', { className: 'row-actions' }, saveButton, cancelButton),
+          feedback);
+        editForm.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          saveButton.disabled = true;
+          feedback.replaceChildren();
+          try {
+            await api.updateAnnouncement(courseId, announcement.id, {
+              title: titleInput.value.trim(),
+              body: bodyInput.value.trim(),
+            });
+            refresh();
+          } catch (error) {
+            saveButton.disabled = false;
+            feedback.replaceChildren(messageBox(error.message, 'error'));
+          }
+        });
+        feedback.replaceChildren();
+        card.replaceChildren(editForm);
+      };
+
+      renderDisplay();
+      return card;
+    });
   return el('section', { className: 'panel' }, el('h2', { text: 'اعلان‌ها' }), ...items);
 }
 
 function announcementForm(courseId, refresh) {
-  const title = el('input', { type: 'text', required: true, maxlength: 200, placeholder: 'عنوان اعلان' });
-  const body = el('textarea', { required: true, rows: 4, maxlength: 4000, placeholder: 'متن اعلان' });
+  const title = el('input', {
+    type: 'text',
+    required: true,
+    maxlength: 200,
+    placeholder: 'عنوان اعلان',
+    'data-testid': 'announcement-title-input',
+  });
+  const body = el('textarea', {
+    required: true,
+    rows: 4,
+    maxlength: 4000,
+    placeholder: 'متن اعلان',
+    'data-testid': 'announcement-body-input',
+  });
   const feedback = el('div');
   const form = el('form', { className: 'form' },
     el('h3', { text: 'ثبت اعلان جدید' }),
     formRow('عنوان', title),
     formRow('متن', body),
-    el('button', { className: 'button', type: 'submit', text: 'ثبت اعلان' }),
+    el('button', {
+      className: 'button',
+      type: 'submit',
+      text: 'ثبت اعلان',
+      'data-testid': 'announcement-submit-btn',
+    }),
     feedback);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -175,7 +288,7 @@ export async function renderCourse(route, refresh) {
   }
 
   if (canSeeAnnouncements) {
-    page.append(announcementPanel(announcements));
+    page.append(announcementPanel(course.id, announcements, instructor, refresh));
   }
 
   page.append(assignmentList(course, assignments, refresh));

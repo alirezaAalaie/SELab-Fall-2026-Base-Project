@@ -10,8 +10,11 @@ import ir.ac.sharif.selab.repository.AnnouncementRepository;
 import ir.ac.sharif.selab.repository.EnrollmentRepository;
 import ir.ac.sharif.selab.web.BadRequestException;
 import ir.ac.sharif.selab.web.ForbiddenException;
+import ir.ac.sharif.selab.web.NotFoundException;
 import ir.ac.sharif.selab.web.dto.AnnouncementDto;
 import ir.ac.sharif.selab.web.dto.CreateAnnouncementRequest;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +29,9 @@ public class AnnouncementService {
     private final EnrollmentRepository enrollments;
     private final CourseService courses;
     private final DemoUserResolver demoUsers;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public AnnouncementService(AnnouncementRepository announcements,
                                EnrollmentRepository enrollments,
@@ -52,13 +58,7 @@ public class AnnouncementService {
             }
         }
         return announcements.findByCourseIdOrderByCreatedAtDesc(courseId).stream()
-                .map(announcement -> new AnnouncementDto(
-                        announcement.getId(),
-                        announcement.getTitle(),
-                        announcement.getBody(),
-                        announcement.getCreatedAt(),
-                        announcement.getAudienceCount(),
-                        announcement.getAudienceSummary()))
+                .map(this::toDto)
                 .toList();
     }
 
@@ -103,12 +103,63 @@ public class AnnouncementService {
                 summary.toString(),
                 names.size());
         Announcement saved = announcements.save(announcement);
+        return toDto(saved);
+    }
+
+    @Transactional
+    public AnnouncementDto update(Long courseId,
+                                  Long announcementId,
+                                  Long instructorId,
+                                  CreateAnnouncementRequest request) {
+        AppUser instructor = demoUsers.requireInstructor(instructorId);
+        Course course = courses.findCourse(courseId);
+        demoUsers.requireOwner(course.getInstructor(), instructor.getId());
+        Announcement announcement = findOwnedAnnouncement(courseId, announcementId);
+        if (request.title() == null || request.title().trim().isEmpty()) {
+            throw new BadRequestException("عنوان اعلان الزامی است");
+        }
+        if (request.body() == null || request.body().trim().isEmpty()) {
+            throw new BadRequestException("متن اعلان الزامی است");
+        }
+        String trimmedTitle = request.title().trim();
+        String trimmedBody = request.body().trim();
+        entityManager.createQuery(
+                        "update Announcement a set a.title = :title, a.body = :body "
+                                + "where a.id = :id and a.course.id = :courseId")
+                .setParameter("title", trimmedTitle)
+                .setParameter("body", trimmedBody)
+                .setParameter("id", announcement.getId())
+                .setParameter("courseId", courseId)
+                .executeUpdate();
+        entityManager.refresh(announcement);
+        return toDto(announcement);
+    }
+
+    @Transactional
+    public void delete(Long courseId, Long announcementId, Long instructorId) {
+        AppUser instructor = demoUsers.requireInstructor(instructorId);
+        Course course = courses.findCourse(courseId);
+        demoUsers.requireOwner(course.getInstructor(), instructor.getId());
+        Announcement announcement = findOwnedAnnouncement(courseId, announcementId);
+        announcements.delete(announcement);
+    }
+
+    private Announcement findOwnedAnnouncement(Long courseId, Long announcementId) {
+        Announcement announcement = announcements.findById(announcementId)
+                .orElseThrow(() -> new NotFoundException("اعلان یافت نشد"));
+        if (!announcement.getCourse().getId().equals(courseId)) {
+            throw new NotFoundException("اعلان یافت نشد");
+        }
+        return announcement;
+    }
+
+    private AnnouncementDto toDto(Announcement announcement) {
         return new AnnouncementDto(
-                saved.getId(),
-                saved.getTitle(),
-                saved.getBody(),
-                saved.getCreatedAt(),
-                saved.getAudienceCount(),
-                saved.getAudienceSummary());
+                announcement.getId(),
+                announcement.getTitle(),
+                announcement.getBody(),
+                announcement.getCreatedAt(),
+                announcement.getAudienceCount(),
+                announcement.getAudienceSummary());
     }
 }
