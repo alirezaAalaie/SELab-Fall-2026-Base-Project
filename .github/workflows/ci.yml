@@ -673,8 +673,12 @@ jobs:
             echo "=== Bootstrapping previous healthy version (${PREV_TAG}) ==="
             docker pull "${BACKEND_IMAGE}:${PREV_TAG}"
             docker pull "${NGINX_IMAGE}:${PREV_TAG}"
-            IMAGE_TAG="${PREV_TAG}" APP_VERSION="${PREV_TAG}" compose up -d --scale backend=3
+            # Start db + 1 backend replica first so Hibernate DDL & DemoDataSeeder run once without racing
+            IMAGE_TAG="${PREV_TAG}" APP_VERSION="${PREV_TAG}" compose up -d --wait db
+            IMAGE_TAG="${PREV_TAG}" APP_VERSION="${PREV_TAG}" compose up -d --no-deps --wait --scale backend=1 backend
+            IMAGE_TAG="${PREV_TAG}" APP_VERSION="${PREV_TAG}" compose up -d --no-deps --scale backend=3 backend
             check_all_backends_healthy 150
+            IMAGE_TAG="${PREV_TAG}" APP_VERSION="${PREV_TAG}" compose up -d --no-deps nginx
             wait_for_nginx_http 60
             verify_whoami "${PREV_TAG}" 6
             create_sentinel_course "${PREV_TAG}"
@@ -723,8 +727,11 @@ jobs:
                 DEPLOY_OK=1
               fi
             else
-              if IMAGE_TAG="${NEW_TAG}" APP_VERSION="${NEW_TAG}" compose up -d --scale backend=3 \
+              if IMAGE_TAG="${NEW_TAG}" APP_VERSION="${NEW_TAG}" compose up -d --wait db \
+                && IMAGE_TAG="${NEW_TAG}" APP_VERSION="${NEW_TAG}" compose up -d --no-deps --wait --scale backend=1 backend \
+                && IMAGE_TAG="${NEW_TAG}" APP_VERSION="${NEW_TAG}" compose up -d --no-deps --scale backend=3 backend \
                 && check_all_backends_healthy 150 \
+                && IMAGE_TAG="${NEW_TAG}" APP_VERSION="${NEW_TAG}" compose up -d --no-deps nginx \
                 && wait_for_nginx_http 60 \
                 && verify_whoami "${NEW_TAG}" 6 \
                 && create_sentinel_course "${NEW_TAG}" \
