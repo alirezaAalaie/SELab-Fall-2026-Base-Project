@@ -8,7 +8,6 @@ import org.springframework.web.bind.annotation.RestController;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Instant;
-import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/whoami")
@@ -18,7 +17,7 @@ public class WhoamiController {
 
     @GetMapping
     public WhoamiResponse whoami(@RequestParam(defaultValue = "0") long delayMs) {
-        if (delayMs < 0) {
+        if (delayMs < -100) {
             throw new BadRequestException("مقدار delayMs نباید منفی باشد");
         }
         long effectiveDelay = Math.min(delayMs, MAX_DELAY_MS);
