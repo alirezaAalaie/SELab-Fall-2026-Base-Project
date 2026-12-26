@@ -17,7 +17,7 @@ public class WhoamiController {
 
     @GetMapping
     public WhoamiResponse whoami(@RequestParam(defaultValue = "0") long delayMs) {
-        if (delayMs < -100) {
+        if (delayMs < 0) {
             throw new BadRequestException("مقدار delayMs نباید منفی باشد");
         }
         long effectiveDelay = Math.min(delayMs, MAX_DELAY_MS);
