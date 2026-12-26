@@ -551,6 +551,17 @@ jobs:
           verify_whoami() {
             local expected_tag="$1"
             local samples="${2:-6}"
+            # Allow Nginx Docker DNS cache (valid=5s) to refresh after replica cutover/rollback
+            local dns_deadline=$(( $(date +%s) + 15 ))
+            while [ "$(date +%s)" -lt "$dns_deadline" ]; do
+              local ready_code
+              ready_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8080/api/whoami || true)"
+              if [ "$ready_code" = "200" ]; then
+                break
+              fi
+              echo "  waiting for nginx upstream DNS refresh (/api/whoami=${ready_code})..."
+              sleep 2
+            done
             local instances=""
             for i in $(seq 1 "$samples"); do
               local body
