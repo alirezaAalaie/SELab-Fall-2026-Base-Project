@@ -148,7 +148,11 @@ flowchart LR
 | `backend` (`d37e025`, نهایی) | `d37e025fbffb63b3f3f083193690f3a01dcf1ca0`, `latest` | `sha256:8b5fef7a65d4fe085ee03ddaa9c18edcba448c96c283357b85e797c21c50f6d3` |
 | `nginx` (نهایی) | `d37e025...`, `bbb6ef6...`, `aeffb62...`, `e6f7749...`, `latest` | `sha256:7062d46b80f250606bd66334ccb44b8e7524d4759e359f2d2643ece931e25633` |
 
-> **تصویر صفحه Packages:** تصویر صفحه‌ی GitHub Packages مخزن (`https://github.com/alirezaAalaie?tab=packages`) با نمایش تگ‌های `latest` و SHA توسط دانشجو در نسخه‌ی نهایی/ویدیو ضمیمه می‌شود.
+![لیست پکیج‌های منتشرشده در GHCR](assets/ghcr-packages.png)
+
+> **توضیح:** تصویر بالا فهرست هر دو پکیج (`backend` و `nginx`) را در GHCR نشان می‌دهد. برای مشاهده‌ی تگ‌های `latest` و SHA هر ایمیج نیز می‌توان مستقیماً وارد صفحه‌ی هر پکیج شد:
+> - Backend: `https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/pkgs/container/selab-fall-2026-base-project%2Fbackend`
+> - Nginx: `https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/pkgs/container/selab-fall-2026-base-project%2Fnginx`
 
 ### ۳.۳ مدیریت دسترسی‌ها و `GITHUB_TOKEN` (Least Privilege)
 - دسترسی پیش‌فرض مخزن `default_workflow_permissions: read` است و در بالای `ci.yml` نیز `permissions: contents: read` تنظیم شده است.
@@ -284,7 +288,9 @@ Expecting code to raise a throwable.
 - **اجرای نخست (`e9b580a`):** [51969506788](https://github.com/alirezaAalaie/selab-lab6-pages/actions/runs/51969506788) — `build` و `deploy` هر دو موفق (`HTTP/2 200`).
 - **اثبات انتشار خودکار با تغییر قابل مشاهده (`c3a3828`):** متن نشان صفحه اصلی به «نسخه ۱.۱ — انتشار خودکار» تغییر یافت و push شد؛ اجرای [51969901523](https://github.com/alirezaAalaie/selab-lab6-pages/actions/runs/51969901523) بدون هیچ دخالت دستی سایت را بازسازی و منتشر کرد و وجود رشته‌ی `نسخه ۱.۱ — انتشار خودکار` مستقیماً در باندل زنده‌ی `https://alirezaaalaie.github.io/selab-lab6-pages/assets/index-D8CTy4tw.js` تأیید شد.
 
-> **تصویر تنظیمات GitHub Pages:** تصویر بخش `Settings → Pages` مخزن `selab-lab6-pages` توسط دانشجو در ارائه/ویدیو ضمیمه می‌شود.
+![تنظیمات GitHub Pages روی منبع GitHub Actions](assets/github-pages-settings.png)
+
+*(تصویر بالا از مسیر `Settings → Pages` مخزن `selab-lab6-pages` تأیید می‌کند که منبع انتشار روی `GitHub Actions` تنظیم شده و وب‌سایت روی `https://alirezaaalaie.github.io/selab-lab6-pages/` فعال است.)*
 
 ---
 
