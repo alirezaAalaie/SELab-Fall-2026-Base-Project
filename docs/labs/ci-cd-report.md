@@ -1,3 +1,5 @@
+<div dir="rtl" align="right">
+
 # گزارش آزمایش ششم: CI/CD با GitHub Actions و استقرار خودکار
 
 ## خلاصه تحویل
@@ -33,6 +35,8 @@
 
 شاخه `experiment/ci-cd` از روی `experiment/docker-nginx` ایجاد شد. تمام تست‌های پایه و رگرسیون بدون هیچ تغییر یا حذفی با JDK 17 اجرا و سبز شدند:
 
+<div dir="ltr" align="left">
+
 ```text
 $ cd backend && JAVA_HOME=/home/ubuntu/.jdks/corretto-17.0.18 sh ./mvnw -B test
 [INFO] Tests run: 31, Failures: 0, Errors: 0, Skipped: 0
@@ -40,9 +44,13 @@ $ cd backend && JAVA_HOME=/home/ubuntu/.jdks/corretto-17.0.18 sh ./mvnw -B test
 [INFO] Total time:  12.733 s
 ```
 
+</div>
+
 تست‌های محافظت‌شده شامل ۶ فایل در `regression/` به همراه `StarterContextTest`، `DemoDataSmokeTest` و `FrontendPackagingTest` (جمعاً **۳۱ تست**) تا پایان آزمایش دست‌نخورده ماندند.
 
 ### ۱.۲ اجرای پروژه آزمایش پنجم با ۳ نمونه بک‌اند
+
+<div dir="ltr" align="left">
 
 ```text
 NAME            IMAGE                STATUS                        PORTS
@@ -53,11 +61,17 @@ az2-db-1        postgres:16-alpine   Up 4 days (healthy)
 az2-nginx-1     az2-nginx            Up 4 days (healthy)           0.0.0.0:8080->8080/tcp
 ```
 
+</div>
+
 توزیع ۱۲ درخواست متوالی به `/api/whoami` از طریق Nginx (توزیع دقیق Round-Robin ۴-۴-۴):
+
+<div dir="ltr" align="left">
 
 ```text
 {'7f75df448b4a': 4, 'aec5c51e9f22': 4, '1a47ea14b1c2': 4}
 ```
+
+</div>
 
 ### ۱.۳ مقایسه مراحل دستی (آزمایش ۵) و خودکار (آزمایش ۶)
 
@@ -88,10 +102,14 @@ az2-nginx-1     az2-nginx            Up 4 days (healthy)           0.0.0.0:8080-
 - اجرا: [Run 51974968020](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51974968020)
 - نتیجه: `lint` شکست خورد و کارهای `build`، `push` و `deploy` همگی `skipped` شدند (`test-backend` و `test-frontend` موازی سبز شدند).
 
+<div dir="ltr" align="left">
+
 ```text
 [ERROR] .../backend/src/main/java/ir/ac/sharif/selab/web/WhoamiController.java:11:8:
         Unused import - java.util.UUID. [UnusedImports]
 ```
+
+</div>
 
 پس از حذف import اضافی، کار `lint` با `0 Checkstyle violations` و `0 ESLint errors` سبز شد.
 
@@ -105,6 +123,8 @@ az2-nginx-1     az2-nginx            Up 4 days (healthy)           0.0.0.0:8080-
 
 خروجی واقعی [Run 51975631356](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51975631356):
 
+<div dir="ltr" align="left">
+
 ```text
 [INFO] Tests run: 33, Failures: 0, Errors: 0, Skipped: 0
 [INFO] BUILD SUCCESS
@@ -112,6 +132,8 @@ az2-nginx-1     az2-nginx            Up 4 days (healthy)           0.0.0.0:8080-
 [INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.902 s
 [INFO] BUILD SUCCESS
 ```
+
+</div>
 
 **مثال خطایی که تست واحد/H2 نمی‌بیند ولی PostgreSQL واقعی آشکار می‌کند:**
 
@@ -131,10 +153,14 @@ az2-nginx-1     az2-nginx            Up 4 days (healthy)           0.0.0.0:8080-
 
 خروجی واقعی [Run 51975631356](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51975631356):
 
+<div dir="ltr" align="left">
+
 ```text
 Test Files  2 passed (2)
 1 passed (2.0s)
 ```
+
+</div>
 
 *(در نخستین اجرای `ee60aed` به نشانی [Run 51969508100](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51969508100)، تست ویرایش پس از تبدیل متن عنوان به `<input>` دیگر با `hasText` پیدا نمی‌شد؛ این locator در کامیت `e6f7749` اصلاح و کل CRUD سبز شد.)*
 
@@ -147,6 +173,8 @@ Test Files  2 passed (2)
 
 <details>
 <summary>نمایش کد Mermaid نمودار</summary>
+
+<div dir="ltr" align="left">
 
 ```mermaid
 flowchart LR
@@ -163,6 +191,8 @@ flowchart LR
     build --> push
     push --> deploy
 ```
+
+</div>
 
 </details>
 
@@ -228,6 +258,8 @@ flowchart LR
 - شبکه‌های ایزوله (`edge` و `data` داخلی) و volume پایدار `pgdata` دقیقاً مطابق آزمایش پنجم حفظ شده‌اند.
 - `WhoamiController` اکنون فیلد `version` (از `APP_VERSION` با پیش‌فرض `"dev"`) را برمی‌گرداند و رفتار `delayMs` را حفظ می‌کند:
 
+<div dir="ltr" align="left">
+
 ```json
 {
   "instance": "55726459bf5a",
@@ -237,11 +269,17 @@ flowchart LR
 }
 ```
 
+</div>
+
 - **اجرا بدون کد منبع:** کار `deploy` فقط `docker-compose.prod.yml` و یک `.env` موقت را داخل `${RUNNER_TEMP}/prod-deploy` کپی می‌کند (هیچ فایل کد منبعی وجود ندارد) و سرویس را بالا می‌آورد:
+
+<div dir="ltr" align="left">
 
 ```bash
 docker compose -f docker-compose.prod.yml --env-file .env up -d --scale backend=3
 ```
+
+</div>
 
 ### ۴.۲ استقرار موفق (`v1 → v2`) و کنترل هم‌زمانی
 
@@ -250,6 +288,8 @@ docker compose -f docker-compose.prod.yml --env-file .env up -d --scale backend=
 - **راه‌حل مسابقه‌ی DDL/seed در راه‌اندازی اولیه:** وقتی ۳ نمونه هم‌زمان روی دیتابیس خالی بالا آمدند (`51971508935`)، یکی از آن‌ها با `exit 1` متوقف شد. راه‌حل بدون تغییر منطق برنامه: ابتدا `db` + ۱ نمونه بک‌اند تا `healthy` و سپس `--scale backend=3`.
 
 خروجی واقعی ارتقای موفق `e6f7749 → bb741a5` در [Run 51972301602](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51972301602):
+
+<div dir="ltr" align="left">
 
 ```text
 All 3 backend replicas are healthy.
@@ -262,11 +302,15 @@ DEPLOY_STATUS=SUCCEEDED
 LAST_HEALTHY_TAG=bb741a5fb847dfde6b1c80fba1763bc5fc15c8a2
 ```
 
+</div>
+
 ### ۴.۳ بازگشت خودکار (Rollback) پس از شکست استقرار
 
 - اجرا: [Run 51973994434](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51973994434) روی کامیت `bbb6ef6` (`simulate_deploy_failure=true` و `bootstrap_prev_tag=e6f7749...`).
 - علت شکست: تزریق عمدی آدرس دیتابیس نامعتبر فقط در محیط استقرار (`jdbc:postgresql://nonexistent-db-host:5432/selab`) در حالی که تمام تست‌ها و انتشار GHCR سبز بودند.
 - *(نکته: در اجرای قبلی `51972985736`، اولین بررسی `/api/whoami` ۱۳ میلی‌ثانیه بعد از healthy شدن به‌دلیل کش DNS با `valid=5s` در Nginx پاسخ `502` گرفت؛ با افزودن انتظار حداکثر ۱۵ ثانیه‌ای برای به‌روزرسانی DNS در `verify_whoami` بدون گذشت روی تطابق `version`، rollback کاملاً تأیید شد.)*
+
+<div dir="ltr" align="left">
 
 ```text
 WARNING: simulate_deploy_failure=true -> injecting invalid SPRING_DATASOURCE_URL for backend only.
@@ -279,6 +323,8 @@ Verified sentinel course persisted: id=6 code=CI-E6F7749 title=Deploy Sentinel e
 DEPLOY_STATUS=FAILED
 ROLLBACK_STATUS=SUCCEEDED
 ```
+
+</div>
 
 با وجود موفقیت بازگشت، کار `deploy` با `exit 1` (**قرمز**) پایان یافت تا شکست استقرار `v2` در تاریخچه مشخص بماند.
 
@@ -311,12 +357,16 @@ ROLLBACK_STATUS=SUCCEEDED
 - تست جدید: [`WhoamiControllerTest.java`](../../backend/src/test/java/ir/ac/sharif/selab/web/WhoamiControllerTest.java).
 - اجرا: [Run 51975198407](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51975198407) — `lint` و `test-frontend` سبز، `test-backend` **قرمز**، و `build` / `push` / `deploy` همگی **`skipped`**.
 
+<div dir="ltr" align="left">
+
 ```text
 [ERROR] WhoamiControllerTest.negativeDelayIsRejectedWithBadRequest:14
 Expecting code to raise a throwable.
 [ERROR] Tests run: 33, Failures: 1, Errors: 0, Skipped: 0
 [INFO] BUILD FAILURE
 ```
+
+</div>
 
 **مقایسه digest تگ `latest` بک‌اند در GHCR:**
 
@@ -413,3 +463,5 @@ Expecting code to raise a throwable.
 - شکست lint ([51974968020](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51974968020)) و باگ عمدی بخش ۵ ([51975198407](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51975198407)) + ثابت ماندن digest.
 - شکست استقرار و rollback خودکار به `e6f7749` ([51973994434](https://github.com/alirezaAalaie/SELab-Fall-2026-Base-Project/actions/runs/51973994434)) + تأیید نسخه و داده `id=6`.
 - سایت زنده `https://alirezaaalaie.github.io/selab-lab6-pages/` و اجرای [51969901523](https://github.com/alirezaAalaie/selab-lab6-pages/actions/runs/51969901523).
+
+</div>
